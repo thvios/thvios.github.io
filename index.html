@@ -60,7 +60,10 @@ button.bad { color:var(--red); }
 <script>
 'use strict';
 // Add a line here when another tweak gets the check. The left side is its THV_GATE_TWEAK.
-const TWEAKS = { liquidass: 'Liquid (Gl)ass' };
+const TWEAKS = {
+  liquidass: 'Liquid (Gl)ass', cc26: 'CC26', '26settings': 'i26 Settings', '26files': '26Files', '26safari': '26Safari',
+  '26appstore': '26AppStore', oversight: 'Oversight', hider: 'Hider', spoofer: 'Spoofer',
+};
 const FILE = 'devices.json';
 const $ = id => document.getElementById(id);
 let gist = localStorage.gist, key = localStorage.getItem('token') || undefined, data = { devices: {} }, busy = false;
@@ -100,7 +103,7 @@ async function change(edit, done) {
     const fresh = parse(await api('GET'));
     edit(fresh.devices);
     data = parse(await api('PATCH', { files: { [FILE]: { content: JSON.stringify(fresh, null, 2) } } }));
-    say(done + ' Devices pick this up within about 10 minutes.');
+    say(done + ' Devices pick this up within a few minutes.');
     return true;
   } catch (e) { say(e.message, true); return false; }
   finally { setBusy(false); draw(); }
