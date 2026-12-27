@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src https://api.github.com; base-uri 'none'; form-action 'none'">
+<title>Devices</title>
+<style>
+:root { color-scheme: light dark; --bg:#f2f2f7; --card:#fff; --text:#000; --dim:#6b6b70; --line:#d8d8dc; --blue:#0066d6; --red:#d70015; --green:#248a3d; }
+@media (prefers-color-scheme: dark) { :root { --bg:#000; --card:#1c1c1e; --text:#fff; --dim:#9a9aa0; --line:#38383a; --blue:#409cff; --red:#ff6961; --green:#30d158; } }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font:17px/1.4 -apple-system, system-ui, sans-serif; }
+main { max-width:680px; margin:0 auto; padding:calc(24px + env(safe-area-inset-top)) 16px 48px; }
+header { display:flex; align-items:baseline; justify-content:space-between; gap:12px; }
+h1 { font-size:32px; margin:0 0 16px; }
+h2 { font-size:19px; margin:0; overflow-wrap:anywhere; }
+.card { background:var(--card); border-radius:20px; padding:16px; margin-bottom:16px; }
+.top { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; }
+.id { color:var(--dim); font:14px ui-monospace, monospace; overflow-wrap:anywhere; }
+label.field { display:block; font-size:15px; color:var(--dim); margin-bottom:12px; }
+label.field input { display:block; width:100%; margin-top:4px; padding:11px 12px; font:inherit; color:var(--text); background:var(--bg); border:1px solid var(--line); border-radius:12px; }
+.row { display:flex; justify-content:space-between; align-items:center; min-height:44px; border-top:1px solid var(--line); }
+.row:first-child { border-top:0; }
+.tweaks { margin-top:12px; }
+input[type=checkbox] { width:24px; height:24px; accent-color:var(--green); }
+button { font:inherit; min-height:44px; padding:8px 16px; border:0; border-radius:22px; background:transparent; color:var(--blue); cursor:pointer; }
+button.main { background:var(--blue); color:#fff; font-weight:600; }
+@media (prefers-color-scheme: dark) { button.main { color:#000; } }
+button.bad { color:var(--red); }
+:disabled { opacity:.5; }
+.buttons { display:flex; flex-wrap:wrap; gap:4px; margin:4px -16px -8px; }
+#status { min-height:24px; margin:0 0 12px; color:var(--dim); }
+#status.bad { color:var(--red); }
+[hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+<header><h1>Devices</h1><button id="signout" hidden>Sign out</button></header>
+<p id="status" role="status"></p>
+
+<form id="login" class="card" hidden>
+  <label class="field">Gist link<input id="gist" required autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+  <label class="field">Access key<input id="key" type="password" required autocomplete="off"></label>
+  <button class="main">Sign in</button>
+</form>
+
+<section id="app" hidden>
+  <form id="add" class="card">
+    <label class="field">Device ID<input id="newid" required autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="16 letters and numbers"></label>
+    <label class="field">Nickname (anyone with the gist link can see it)<input id="newname" required maxlength="40" autocomplete="off"></label>
+    <button class="main">Add device</button>
+  </form>
+  <div id="list"></div>
+</section>
+</main>
+<script>
+'use strict';
+// Add a line here when another tweak gets the check. The left side is its THV_GATE_TWEAK.
+const TWEAKS = { liquidass: 'Liquid (Gl)ass' };
+const FILE = 'devices.json';
+const $ = id => document.getElementById(id);
+let gist = localStorage.gist, key = localStorage.getItem('token') || undefined, data = { devices: {} }, busy = false;
+
+function say(text, bad) { $('status').textContent = text; $('status').className = bad ? 'bad' : ''; }
+
+async function api(method, body) {
+  let r;
+  try {
+    r = await fetch('https://api.github.com/gists/' + gist, { method, cache: 'no-store', body: body && JSON.stringify(body),
+      headers: { Authorization: 'Bearer ' + key, Accept: 'application/vnd.github+json' } });
+  } catch { throw new Error("Couldn't reach GitHub. Check your connection and try again."); }
+  if (r.status === 401) throw new Error("GitHub didn't accept the key. It may be wrong or expired.");
+  if (r.status === 403 || r.status === 429) throw new Error("GitHub refused. The key may not be allowed to edit gists, or there were too many requests.");
+  if (r.status === 404) throw new Error("Gist not found, or this key can't edit it.");
+  if (!r.ok) throw new Error('GitHub returned error ' + r.status + '.');
+  return r.json();
+}
+
+// Never guess at a list we can't read: saving over it would lock everyone out.
+function parse(g) {
+  const file = g.files && g.files[FILE];
+  if (!file) throw new Error('This gist has no ' + FILE + ' file.');
+  if (file.truncated) throw new Error('The list is too large to edit here.');
+  let list;
+  try { list = JSON.parse(file.content); } catch { throw new Error(FILE + " isn't valid. Fix it on GitHub first."); }
+  if (!list || typeof list !== 'object' || Array.isArray(list)) throw new Error(FILE + " isn't a device list.");
+  list.devices = Object.assign(Object.create(null), list.devices);
+  return list;
+}
+
+// Re-reads the list before each change, so two people editing don't undo each other.
+async function change(edit, done) {
+  if (busy) return false;
+  setBusy(true); say('Saving…');
+  try {
+    const fresh = parse(await api('GET'));
+    edit(fresh.devices);
+    data = parse(await api('PATCH', { files: { [FILE]: { content: JSON.stringify(fresh, null, 2) } } }));
+    say(done + ' Devices pick this up within about 10 minutes.');
+    return true;
+  } catch (e) { say(e.message, true); return false; }
+  finally { setBusy(false); draw(); }
+}
+
+function setBusy(on) { busy = on; document.querySelectorAll('#app button, #app input, #login button').forEach(e => e.disabled = on); }
+
+function el(tag, props, ...kids) { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; }
+
+function draw() {
+  const entries = Object.entries(data.devices).sort((a, b) => (a[1].name || '').localeCompare(b[1].name || ''));
+  $('list').replaceChildren(...entries.map(([id, d]) => {
+    const name = d.name || 'Unnamed', on = Array.isArray(d.tweaks) ? d.tweaks : [];
+    const rows = Object.entries(TWEAKS).map(([t, title]) => {
+      const box = el('input', { type: 'checkbox', checked: on.includes(t) });
+      box.onchange = () => { const want = box.checked; change(all => {
+        if (!all[id]) throw new Error(name + ' was removed by someone else.');
+        const set = new Set(all[id].tweaks || []); want ? set.add(t) : set.delete(t); all[id].tweaks = [...set];
+      }, `${title} is ${want ? 'on' : 'off'} for ${name}.`); };
+      return el('label', { className: 'row' }, title, box);
+    });
+    const revoke = el('button', { className: 'bad', textContent: 'Revoke all', disabled: !on.length });
+    revoke.onclick = () => confirm(`Turn off every tweak on ${name}?`) &&
+      change(all => { if (all[id]) all[id].tweaks = []; }, `${name} is revoked.`);
+    const rename = el('button', { textContent: 'Rename' });
+    rename.onclick = () => { const n = (prompt('Nickname', name) || '').trim().slice(0, 40);
+      if (n) change(all => { if (all[id]) all[id].name = n; }, 'Renamed.'); };
+    const remove = el('button', { className: 'bad', textContent: 'Delete' });
+    remove.onclick = () => confirm(`Delete ${name}? This also revokes it.`) &&
+      change(all => { delete all[id]; }, `${name} is deleted.`);
+    return el('article', { className: 'card' },
+      el('h2', { textContent: name }), el('div', { className: 'id', textContent: id }),
+      el('div', { className: 'tweaks' }, ...rows), el('div', { className: 'buttons' }, rename, revoke, remove));
+  }));
+  if (!entries.length) $('list').append(el('p', { textContent: 'No devices yet.' }));
+}
+
+async function open() {
+  $('login').hidden = !!key; $('app').hidden = true; $('signout').hidden = !key;
+  if (!key) return;
+  say('Loading…');
+  try { data = parse(await api('GET')); $('app').hidden = false; draw(); say(''); }
+  catch (e) { say(e.message, true); }
+}
+
+$('login').onsubmit = async e => {
+  e.preventDefault();
+  const m = $('gist').value.match(/[0-9a-f]{20,}/i);
+  if (!m) return say("That doesn't look like a gist link.", true);
+  localStorage.gist = gist = m[0]; localStorage.token = key = $('key').value.trim(); $('key').value = '';
+  await open();
+};
+$('signout').onclick = () => { localStorage.removeItem('token'); key = undefined; data = { devices: {} }; $('list').replaceChildren(); $('gist').value = gist || ''; say(''); open(); };
+$('add').onsubmit = async e => {
+  e.preventDefault();
+  const id = $('newid').value.trim().toLowerCase(), name = $('newname').value.trim();
+  if (!/^[0-9a-f]{16}$/.test(id)) return say("That ID isn't right. It should be 16 characters, using 0–9 and a–f.", true);
+  if (!name) return say('Enter a nickname.', true);
+  if (await change(all => {
+    if (all[id]) throw new Error('That device is already listed as ' + (all[id].name || 'Unnamed') + '.');
+    all[id] = { name, tweaks: Object.keys(TWEAKS) };
+  }, `${name} is added.`)) $('add').reset();
+};
+addEventListener('visibilitychange', () => { if (!document.hidden && key && !busy) open(); });
+$('gist').value = gist || '';
+open();
+</script>
+</body>
+</html>
